@@ -47,6 +47,10 @@ strict = true
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
 
+[[tool.mypy.overrides]]
+module = ["sklearn.*"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
