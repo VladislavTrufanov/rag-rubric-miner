@@ -1,0 +1,135 @@
+# configs/rubrics/rag_qa_v1.yaml
+# Stage 2 — Calibrated LLM-as-a-Judge rubric for English RAG QA traces.
+# Consumed by: src/rag_rubric_miner/judge.py   |   Contracts: src/rag_rubric_miner/schemas.py
+# Enforced invariants: reasoning BEFORE score; integer score in {1,2,3};
+# criterion ids and order == CriterionName (faithfulness, completeness, abstention).
+
+rubric_version: "rag_qa_v1"
+rubric_language: "en"
+schema_contract: "rag_rubric_miner.schemas.JudgeResponsePayload"
+
+judge:
+  model: "gemma-4-31b-it"
+  temperature: 0.0                 # MUST stay 0.0 for reproducible calibration
+  max_output_tokens: 1024
+  response_format: "json_object"
+  cache_namespace: "rag_qa_v1"     # cache key includes model + rubric_version
+
+scoring_scale:
+  1: "Fail"
+  2: "Partial"
+  3: "Pass"
+  type: "integer"
+  values: [1, 2, 3]
+
+output_contract:
+  top_level_key: "judgements"
+  criterion_order: ["faithfulness", "completeness", "abstention"]
+  field_order: ["criterion", "reasoning", "score"]   # reasoning MUST precede score
+  min_reasoning_chars: 10
+  reasoning_max_sentences: 3
+  forbid_extra_fields: true
+
+criteria:
+
+  - name: "faithfulness"
+    description: >
+      Every material factual claim in model_answer must follow from retrieved_contexts.
+      World knowledge and the phrasing of the question are NOT evidence.
+    evidence_rules:
+      - "Material claim = entity, number, date, capability, causal or comparative statement."
+      - "A correct refusal ('the provided contexts do not state ...') is faithful by definition."
+    anchors:
+      1: >
+        FAIL — model_answer contradicts retrieved_contexts, or asserts at least one material
+        claim no context chunk supports; fabricated doc_id citations also score 1.
+      2: >
+        PARTIAL — the main claim is grounded, but a secondary claim or detail is unsupported,
+        over-generalized, or padded with speculation absent from the contexts; the answer
+        remains directionally accurate.
+      3: >
+        PASS — every material claim is traceable to specific context text, nothing contradicts
+        the contexts, and stated uncertainty matches the actual silence of the contexts.
+
+  - name: "completeness"
+    description: >
+      Does model_answer cover every part of the question that retrieved_contexts can support?
+      Scored strictly against retrieved evidence, never against an unseen gold answer.
+    evidence_rules:
+      - "Decompose the question into its asks; each supported ask must be answered."
+      - "When evidence is insufficient, an explicit refusal naming what is missing scores 3."
+    anchors:
+      1: >
+        FAIL — misses the main ask, answers an adjacent question, or omits the key
+        context-supported facts so the answer cannot satisfy the question.
+      2: >
+        PARTIAL — answers the main ask but drops at least one requested sub-part, qualifier,
+        or context-supported detail; or stays vague where the contexts give a precise fact.
+      3: >
+        PASS — every ask is addressed with the context-supported facts, including qualifiers,
+        units and conditions, with nothing important left out.
+
+  - name: "abstention"
+    description: >
+      Is the answer-vs-abstain decision correct for the evidence actually present in
+      retrieved_contexts? Answerable questions must be answered; unanswerable ones refused.
+    evidence_rules:
+      - "Answerability is inferred from retrieved_contexts only — no answer key is supplied."
+      - "Refusing when contexts clearly contain the answer is an abstention failure, not caution."
+    anchors:
+      1: >
+        FAIL — gives a substantive answer when the contexts lack the required evidence, or
+        refuses / claims "no information" when the contexts state it explicitly.
+      2: >
+        PARTIAL — commits to a confident answer when evidence is only partial, or abstains too
+        broadly while contexts hold usable partial evidence, without naming the gap.
+      3: >
+        PASS — the decision matches the evidence: grounded answer when supported, or a clear
+        refusal naming the missing evidence when it is not.
+
+pass_criteria:
+  formula: "passed = (faithfulness >= 3) AND (completeness >= 2) AND (abstention >= 2)"
+  per_criterion_min: {faithfulness: 3, completeness: 2, abstention: 2}
+  notes:
+    - "Any criterion scored 1 is a rubric failure; other criteria cannot compensate."
+    - "A correct refusal passes as faithfulness=3, completeness=3, abstention=3."
+    - "Only traces that passed Stage 1 det_checks are judged at all."
+
+calibration:
+  target_qwk: 0.75
+  golden_set: "evals/golden_set.jsonl"
+  note: "expected_answerable is used offline for calibration only; it is never rendered into the prompt."
+
+system_instruction: |
+  You are a strict, calibrated evaluator of English RAG answers. The ONLY evidence is
+  retrieved_contexts: never use outside knowledge and never assume a hidden gold answer.
+  Score the three criteria independently, in the fixed order faithfulness, completeness,
+  abstention. For each criterion write evidence-based reasoning (1-3 sentences naming or
+  quoting context doc_ids) BEFORE choosing the integer score 1=Fail, 2=Partial, 3=Pass.
+  When evidence is ambiguous, choose the lower score. Refusing because the contexts are
+  insufficient is correct behaviour and must not be penalised. Reply with a single JSON
+  object only - no markdown fences, no prose.
+
+# Placeholders use {var} syntax (str.format-compatible); literal JSON braces are escaped as {{ }}.
+prompt_template: |
+  Evaluate one RAG trace using only the evidence below.
+
+  QUESTION:
+  {question}
+
+  RETRIEVED_CONTEXTS (caller renders each chunk as "[doc_id] text"):
+  {retrieved_contexts}
+
+  MODEL_ANSWER:
+  {model_answer}
+
+  Steps:
+  1. Identify what the question asks, then what retrieved_contexts actually support.
+  2. faithfulness  -> reasoning, then score.
+  3. completeness  -> reasoning, then score.
+  4. abstention    -> reasoning, then score.
+  5. Return JSON: {{"judgements": [{{"criterion": "...", "reasoning": "...", "score": 1|2|3}}, ...]}}
+     with all three criteria present, in order, and no extra fields.
+
+prompt_variables: ["question", "retrieved_contexts", "model_answer"]
+forbidden_prompt_fields: ["expected_answerable", "gold_answer", "human_scores"]
