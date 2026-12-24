@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_JSON_FILENAME: Final[str] = "report.json"
 REPORT_MD_FILENAME: Final[str] = "report.md"
+VERDICTS_FILENAME: Final[str] = "verdicts.jsonl"
 TOP_CLUSTERS_IN_MARKDOWN: Final[int] = 5
 MAX_INLINE_CHARS: Final[int] = 160
 _TRUNCATION_SUFFIX: Final[str] = "..."
@@ -138,15 +139,30 @@ def render_markdown_report(report: AuditReport) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _verdicts_jsonl(report: AuditReport) -> str:
+    """Render one ``JudgeVerdict`` per judged trace; hard-failed traces have none."""
+    lines: list[str] = []
+    for result in report.results:
+        verdict = result.judge_verdict
+        if verdict is not None:
+            lines.append(f"{verdict.model_dump_json()}\n")
+    return "".join(lines)
+
+
 def write_reports(report: AuditReport, out_dir: Path) -> tuple[Path, Path]:
-    """Write ``report.json`` and ``report.md`` under ``out_dir``; return both paths."""
+    """Write ``report.json``, ``report.md`` and ``verdicts.jsonl`` under ``out_dir``.
+
+    Returns the JSON and Markdown paths; ``verdicts.jsonl`` is the Stage 4 input.
+    """
     json_path = out_dir / REPORT_JSON_FILENAME
     markdown_path = out_dir / REPORT_MD_FILENAME
+    verdicts_path = out_dir / VERDICTS_FILENAME
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         json_path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
         markdown_path.write_text(render_markdown_report(report), encoding="utf-8")
+        verdicts_path.write_text(_verdicts_jsonl(report), encoding="utf-8")
     except OSError as exc:
         raise ReportWriteError(f"Cannot write reports into {out_dir}: {exc}") from exc
-    logger.info("Wrote report artifacts %s and %s", json_path, markdown_path)
+    logger.info("Wrote report artifacts %s, %s and %s", json_path, markdown_path, verdicts_path)
     return json_path, markdown_path
